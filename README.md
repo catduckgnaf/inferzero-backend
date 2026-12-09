@@ -10,6 +10,49 @@ This backend implements LocalAI's `backend.proto` gRPC contract in Python (`back
 - `AudioTranscription`: proxies audio files to `serverz`'s `/v1/audio/transcriptions` endpoint.
 - `Free`: gracefully terminates the `serverz` subprocess.
 
+## Installing in LocalAI
+
+Ensure your LocalAI container has access to the Intel GPU device (`--device /dev/dri`).
+
+### Option 1: Install Directly from GHCR (Simplest)
+
+**Via REST API:**
+```bash
+curl -X POST http://localhost:8080/api/backends/install-external \
+  -H "Content-Type: application/json" \
+  -d '{
+    "uri": "ghcr.io/firstof9/inferzero-backend:main",
+    "name": "inferzero"
+  }'
+```
+
+**Via CLI:**
+```bash
+local-ai backends install "ghcr.io/firstof9/inferzero-backend:main" inferzero
+```
+
+### Option 2: Use as a LocalAI Backend Gallery
+
+Add the gallery alongside LocalAI's default gallery:
+```bash
+export LOCALAI_BACKEND_GALLERIES='[
+  {"name":"localai","url":"github:mudler/LocalAI/backend/index.yaml@master"},
+  {"name":"firstof9","url":"https://raw.githubusercontent.com/firstof9/inferzero-backend/main/backends/inferzero.yaml"}
+]'
+```
+
+Then install `inferzero` from the LocalAI Web UI (**Backends** -> search `inferzero`) or via the API.
+
+### Using the Backend in a Model Config
+
+Reference `backend: inferzero` in your LocalAI model YAML:
+```yaml
+name: qwen3.5-4b
+backend: inferzero
+parameters:
+  model: Qwen3.5-4B-UD-Q4_K_XL.gguf
+```
+
 ## Local Development / Testing
 
 1. Build `serverz` from `inferzero` (requires `g++` 13+ on x86-64 Linux):
