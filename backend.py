@@ -1,0 +1,369 @@
+#!/usr/bin/env python3
+"""LocalAI gRPC backend wrapper around inferzero's serverz HTTP server."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import os
+import signal
+import socket
+import subprocess
+import sys
+import threading
+import time
+from concurrent import futures
+from pathlib import Path
+from typing import Any, Iterator
+
+import grpc
+import httpx
+
+import backend_pb2
+import backend_pb2_grpc
+
+logging.basicConfig(
+    level=os.environ.get("LOG_LEVEL", "INFO").upper(),
+    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+)
+logger = logging.getLogger("inferzero-backend")
+
+
+def _find_free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
+
+
+def _find_serverz() -> str:
+    env_bin = os.environ.get("INFERZERO_BIN")
+    if env_bin and Path(env_bin).is_file():
+        return env_bin
+    here = Path(__file__).resolve().parent
+    for candidate in (
+        here / "bin" / "serverz",
+        here / "serverz",
+        Path("/usr/local/bin/serverz"),
+    ):
+        if candidate.is_file():
+            return str(candidate)
+    return "serverz"
+
+
+class InferZeroBackend(backend_pb2_grpc.BackendServicer):
+    """Thin LocalAI gRPC backend that manages an inferzero `serverz` subprocess."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._proc: subprocess.Popen[bytes] | None = None
+        self._base_url: str | None = None
+        self._model_alias: str = "inferzero"
+        self._client = httpx.Client(timeout=httpx.Timeout(connect=10.0, read=600.0, write=60.0, pool=10.0))
+
+    # ------------------------------------------------------------------
+    # Subprocess lifecycle
+    # ------------------------------------------------------------------
+
+    def _stop_server_locked(self) -> None:
+        if self._proc is None:
+            return
+        proc = self._proc
+        self._proc = None
+        self._base_url = None
+        if proc.poll() is None:
+            logger.info("Stopping serverz (pid=%s)", proc.pid)
+            proc.terminate()
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                logger.warning("serverz did not exit in time; killing pid=%s", proc.pid)
+                proc.kill()
+                proc.wait(timeout=5)
+
+    def shutdown(self) -> None:
+        with self._lock:
+            self._stop_server_locked()
+        self._client.close()
+
+    def _wait_for_ready(self, base_url: str, proc: subprocess.Popen[bytes], timeout_s: float = 300.0) -> None:
+        deadline = time.monotonic() + timeout_s
+        while time.monotonic() < deadline:
+            if proc.poll() is not None:
+                raise RuntimeError(f"serverz exited prematurely with code {proc.returncode}")
+            for path in ("/health", "/v1/models"):
+                try:
+                    resp = self._client.get(f"{base_url}{path}", timeout=2.0)
+                    if resp.status_code == 200:
+                        return
+                except httpx.HTTPError:
+                    pass
+            time.sleep(0.5)
+        raise TimeoutError(f"Timed out waiting for serverz at {base_url} after {timeout_s}s")
+
+    # ------------------------------------------------------------------
+    # gRPC RPCs
+    # ------------------------------------------------------------------
+
+    def Health(self, request: backend_pb2.HealthMessage, context: grpc.ServicerContext) -> backend_pb2.Reply:
+        return backend_pb2.Reply(message=b"OK")
+
+    def Free(self, request: backend_pb2.HealthMessage, context: grpc.ServicerContext) -> backend_pb2.Result:
+        with self._lock:
+            self._stop_server_locked()
+        return backend_pb2.Result(message="Model unloaded", success=True)
+
+    def LoadModel(self, request: backend_pb2.ModelOptions, context: grpc.ServicerContext) -> backend_pb2.Result:
+        model_path = request.ModelFile or request.Model
+        if not model_path:
+            return backend_pb2.Result(message="No model path provided in ModelOptions", success=False)
+
+        serverz_bin = _find_serverz()
+        port = _find_free_port()
+        base_url = f"http://127.0.0.1:{port}"
+        alias = Path(model_path).stem or "inferzero"
+
+        cmd: list[str] = [
+            serverz_bin,
+            "-m",
+            model_path,
+            "--host",
+            "127.0.0.1",
+            "--port",
+            str(port),
+            "--alias",
+            alias,
+        ]
+
+        if request.ContextSize and request.ContextSize > 0:
+            cmd.extend(["--ctx", str(request.ContextSize)])
+        else:
+            cmd.extend(["--ctx", os.environ.get("INFERZERO_CTX", "auto")])
+
+        # Optional env-driven flags (e.g. INFERZERO_EXTRA_ARGS="--mtp --slots 2")
+        extra_args = os.environ.get("INFERZERO_EXTRA_ARGS", "").strip()
+        if extra_args:
+            cmd.extend(extra_args.split())
+
+        if getattr(request, "MMProj", ""):
+            cmd.extend(["--mmproj", request.MMProj])
+
+        logger.info("Starting serverz: %s", " ".join(cmd))
+
+        with self._lock:
+            self._stop_server_locked()
+            try:
+                proc = subprocess.Popen(cmd, stdout=sys.stdout, stderr=sys.stderr)
+            except OSError as exc:
+                return backend_pb2.Result(message=f"Failed to start serverz: {exc}", success=False)
+
+            try:
+                startup_timeout = float(os.environ.get("INFERZERO_STARTUP_TIMEOUT", "300"))
+                self._wait_for_ready(base_url, proc, timeout_s=startup_timeout)
+            except Exception as exc:
+                self._proc = proc
+                self._stop_server_locked()
+                return backend_pb2.Result(message=f"serverz failed to become ready: {exc}", success=False)
+
+            self._proc = proc
+            self._base_url = base_url
+            self._model_alias = alias
+
+        logger.info("serverz ready at %s (model=%s)", base_url, alias)
+        return backend_pb2.Result(message="Model loaded successfully", success=True)
+
+    # ------------------------------------------------------------------
+    # Prediction helpers
+    # ------------------------------------------------------------------
+
+    def _build_payload(self, request: backend_pb2.PredictOptions, stream: bool) -> tuple[str, dict[str, Any]]:
+        use_chat = len(request.Messages) > 0
+        payload: dict[str, Any] = {
+            "model": self._model_alias,
+            "stream": stream,
+        }
+
+        if use_chat:
+            messages = []
+            for msg in request.Messages:
+                entry: dict[str, Any] = {"role": msg.role, "content": msg.content}
+                if msg.name:
+                    entry["name"] = msg.name
+                if msg.tool_call_id:
+                    entry["tool_call_id"] = msg.tool_call_id
+                if msg.tool_calls:
+                    try:
+                        entry["tool_calls"] = json.loads(msg.tool_calls)
+                    except json.JSONDecodeError:
+                        pass
+                messages.append(entry)
+            payload["messages"] = messages
+            endpoint = "/v1/chat/completions"
+        else:
+            payload["prompt"] = request.Prompt
+            endpoint = "/v1/completions"
+
+        if request.Tokens and request.Tokens > 0:
+            payload["max_tokens"] = request.Tokens
+        if request.Temperature > 0:
+            payload["temperature"] = request.Temperature
+        if request.TopP > 0:
+            payload["top_p"] = request.TopP
+        if request.TopK > 0:
+            payload["top_k"] = request.TopK
+        if request.Penalty > 0:
+            payload["repeat_penalty"] = request.Penalty
+        if request.PresencePenalty != 0:
+            payload["presence_penalty"] = request.PresencePenalty
+        if request.FrequencyPenalty != 0:
+            payload["frequency_penalty"] = request.FrequencyPenalty
+        if request.Seed and request.Seed >= 0:
+            payload["seed"] = request.Seed
+        if request.StopPrompts:
+            payload["stop"] = list(request.StopPrompts)
+
+        return endpoint, payload
+
+    def Predict(self, request: backend_pb2.PredictOptions, context: grpc.ServicerContext) -> backend_pb2.Reply:
+        base_url = self._base_url
+        if not base_url:
+            context.abort(grpc.StatusCode.FAILED_PRECONDITION, "No model is loaded")
+
+        endpoint, payload = self._build_payload(request, stream=False)
+        try:
+            resp = self._client.post(f"{base_url}{endpoint}", json=payload)
+            resp.raise_for_status()
+            data = resp.json()
+        except Exception as exc:
+            logger.exception("Predict failed")
+            context.abort(grpc.StatusCode.INTERNAL, f"inferzero request failed: {exc}")
+
+        text = ""
+        choices = data.get("choices") or []
+        if choices:
+            first = choices[0]
+            if "message" in first and first["message"]:
+                text = first["message"].get("content") or ""
+            else:
+                text = first.get("text") or ""
+
+        usage = data.get("usage") or {}
+        return backend_pb2.Reply(
+            message=text.encode("utf-8"),
+            tokens=int(usage.get("completion_tokens") or 0),
+            prompt_tokens=int(usage.get("prompt_tokens") or 0),
+        )
+
+    def PredictStream(
+        self,
+        request: backend_pb2.PredictOptions,
+        context: grpc.ServicerContext,
+    ) -> Iterator[backend_pb2.Reply]:
+        base_url = self._base_url
+        if not base_url:
+            context.abort(grpc.StatusCode.FAILED_PRECONDITION, "No model is loaded")
+
+        endpoint, payload = self._build_payload(request, stream=True)
+        try:
+            with self._client.stream("POST", f"{base_url}{endpoint}", json=payload) as resp:
+                resp.raise_for_status()
+                for line in resp.iter_lines():
+                    if not line or not line.startswith("data:"):
+                        continue
+                    raw = line[5:].strip()
+                    if raw == "[DONE]":
+                        break
+                    try:
+                        chunk = json.loads(raw)
+                    except json.JSONDecodeError:
+                        continue
+
+                    choices = chunk.get("choices") or []
+                    text = ""
+                    if choices:
+                        first = choices[0]
+                        delta = first.get("delta") or {}
+                        text = delta.get("content") or first.get("text") or ""
+
+                    usage = chunk.get("usage") or {}
+                    if text or usage:
+                        yield backend_pb2.Reply(
+                            message=text.encode("utf-8"),
+                            tokens=int(usage.get("completion_tokens") or 0),
+                            prompt_tokens=int(usage.get("prompt_tokens") or 0),
+                        )
+        except Exception as exc:
+            logger.exception("PredictStream failed")
+            context.abort(grpc.StatusCode.INTERNAL, f"inferzero stream failed: {exc}")
+
+    def AudioTranscription(
+        self,
+        request: backend_pb2.TranscriptRequest,
+        context: grpc.ServicerContext,
+    ) -> backend_pb2.TranscriptResult:
+        base_url = self._base_url
+        if not base_url:
+            context.abort(grpc.StatusCode.FAILED_PRECONDITION, "No model is loaded")
+
+        audio_path = Path(request.dst)
+        if not audio_path.is_file():
+            context.abort(grpc.StatusCode.INVALID_ARGUMENT, f"Audio file not found: {audio_path}")
+
+        form_data: dict[str, Any] = {"model": self._model_alias}
+        if request.language:
+            form_data["language"] = request.language
+        if request.prompt:
+            form_data["prompt"] = request.prompt
+
+        try:
+            with audio_path.open("rb") as fh:
+                resp = self._client.post(
+                    f"{base_url}/v1/audio/transcriptions",
+                    data=form_data,
+                    files={"file": (audio_path.name, fh, "application/octet-stream")},
+                )
+            resp.raise_for_status()
+            data = resp.json()
+        except Exception as exc:
+            logger.exception("AudioTranscription failed")
+            context.abort(grpc.StatusCode.INTERNAL, f"inferzero transcription failed: {exc}")
+
+        return backend_pb2.TranscriptResult(
+            text=data.get("text") or "",
+            language=data.get("language") or request.language or "",
+        )
+
+
+def serve(address: str) -> None:
+    server = grpc.server(
+        futures.ThreadPoolExecutor(max_workers=int(os.environ.get("GRPC_WORKERS", "10"))),
+        options=[
+            ("grpc.max_send_message_length", 50 * 1024 * 1024),
+            ("grpc.max_receive_message_length", 50 * 1024 * 1024),
+        ],
+    )
+    servicer = InferZeroBackend()
+    backend_pb2_grpc.add_BackendServicer_to_server(servicer, server)
+    server.add_insecure_port(address)
+    server.start()
+    logger.info("inferzero LocalAI gRPC backend listening on %s", address)
+
+    def _handle_signal(signum: int, _frame: Any) -> None:
+        logger.info("Received signal %s; shutting down", signum)
+        servicer.shutdown()
+        server.stop(grace=5)
+
+    signal.signal(signal.SIGTERM, _handle_signal)
+    signal.signal(signal.SIGINT, _handle_signal)
+    server.wait_for_termination()
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="LocalAI gRPC backend for inferzero")
+    parser.add_argument("--addr", default="localhost:50051", help="gRPC listen address (host:port or unix:///path)")
+    args = parser.parse_args()
+    serve(args.addr)
+
+
+if __name__ == "__main__":
+    main()

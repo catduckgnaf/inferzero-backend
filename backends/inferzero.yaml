@@ -1,0 +1,13 @@
+# LocalAI Backend Gallery entry for inferzero
+- name: "inferzero"
+  license: apache-2.0
+  description: |
+    inferzero gRPC backend for LocalAI with Intel Level Zero / OpenCL GPU acceleration (Core Ultra iGPU & Arc dGPU)
+  urls:
+    - https://github.com/firstof9/inferzero-backend
+  tags:
+    - "llm"
+    - "text-generation"
+    - "intel"
+    - "level-zero"
+  uri: "ghcr.io/firstof9/inferzero-backend:main"
