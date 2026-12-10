@@ -149,6 +149,9 @@ class InferZeroBackend(backend_pb2_grpc.BackendServicer):
         if getattr(request, "MMProj", ""):
             cmd.extend(["--mmproj", request.MMProj])
 
+        if getattr(request, "DraftModel", "") and "--mtp-model" not in cmd:
+            cmd.extend(["--mtp-model", request.DraftModel])
+
         logger.info("Starting serverz: %s", " ".join(cmd))
 
         with self._lock:
