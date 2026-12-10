@@ -3,6 +3,8 @@ name: Build and Push LocalAI Backend
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - "**/*.md"
   schedule:
     - cron: "0 */6 * * *"
   workflow_dispatch:
