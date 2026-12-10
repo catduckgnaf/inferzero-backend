@@ -7,6 +7,7 @@ import argparse
 import json
 import logging
 import os
+import shlex
 import signal
 import socket
 import subprocess
@@ -115,6 +116,10 @@ class InferZeroBackend(backend_pb2_grpc.BackendServicer):
 
     def LoadModel(self, request: backend_pb2.ModelOptions, context: grpc.ServicerContext) -> backend_pb2.Result:
         model_path = request.ModelFile or request.Model
+        if model_path and not Path(model_path).is_absolute() and getattr(request, "ModelPath", ""):
+            candidate = Path(request.ModelPath) / model_path
+            if candidate.exists():
+                model_path = str(candidate)
         if not model_path:
             return backend_pb2.Result(message="No model path provided in ModelOptions", success=False)
 
@@ -122,6 +127,11 @@ class InferZeroBackend(backend_pb2_grpc.BackendServicer):
         port = _find_free_port()
         base_url = f"http://127.0.0.1:{port}"
         alias = Path(model_path).stem or "inferzero"
+
+        # Merge per-model EnvVars onto the current environment
+        env = os.environ.copy()
+        if getattr(request, "EnvVars", None):
+            env.update(request.EnvVars)
 
         cmd: list[str] = [
             serverz_bin,
@@ -136,17 +146,45 @@ class InferZeroBackend(backend_pb2_grpc.BackendServicer):
             "--no-webui",
         ]
 
-        if request.ContextSize and request.ContextSize > 0:
+        # Only force explicit ContextSize when LocalAI didn't auto-guess it
+        if request.ContextSize and request.ContextSize > 0 and not getattr(request, "AutoContextTarget", 0):
             cmd.extend(["--ctx", str(request.ContextSize)])
         else:
-            cmd.extend(["--ctx", os.environ.get("INFERZERO_CTX", "auto")])
+            cmd.extend(["--ctx", env.get("INFERZERO_CTX", "auto")])
+
+        if request.NBatch and request.NBatch > 0 and not getattr(request, "BatchManaged", False):
+            cmd.extend(["--chunk", str(request.NBatch)])
+
+        if getattr(request, "TensorParallelSize", 0) > 1:
+            cmd.extend(["--gpus", str(request.TensorParallelSize)])
+
+        if getattr(request, "TensorSplit", ""):
+            cmd.extend(["--tensor-split", request.TensorSplit])
+
+        # Per-model LocalAI `options:` (supports "--mtp", "--fit speed", or "fit:speed")
+        for opt in getattr(request, "Options", []) or []:
+            opt = opt.strip()
+            if not opt:
+                continue
+            if opt.startswith("-"):
+                cmd.extend(shlex.split(opt))
+            elif ":" in opt:
+                k, v = opt.split(":", 1)
+                flag = f"--{k.strip().lstrip('-')}"
+                val = v.strip()
+                if val.lower() in ("true", "1", ""):
+                    cmd.append(flag)
+                elif val.lower() not in ("false", "0"):
+                    cmd.extend([flag, val])
+            else:
+                cmd.append(f"--{opt}")
 
         # Optional env-driven flags (e.g. INFERZERO_EXTRA_ARGS="--mtp --slots 2")
-        extra_args = os.environ.get("INFERZERO_EXTRA_ARGS", "").strip()
+        extra_args = env.get("INFERZERO_EXTRA_ARGS", "").strip()
         if extra_args:
-            cmd.extend(extra_args.split())
+            cmd.extend(shlex.split(extra_args))
 
-        if getattr(request, "MMProj", ""):
+        if getattr(request, "MMProj", "") and "--mmproj" not in cmd:
             cmd.extend(["--mmproj", request.MMProj])
 
         if getattr(request, "DraftModel", "") and "--mtp-model" not in cmd:
@@ -157,12 +195,12 @@ class InferZeroBackend(backend_pb2_grpc.BackendServicer):
         with self._lock:
             self._stop_server_locked()
             try:
-                proc = subprocess.Popen(cmd, stdout=sys.stdout, stderr=sys.stderr)
+                proc = subprocess.Popen(cmd, env=env, stdout=sys.stdout, stderr=sys.stderr)
             except OSError as exc:
                 return backend_pb2.Result(message=f"Failed to start serverz: {exc}", success=False)
 
             try:
-                startup_timeout = float(os.environ.get("INFERZERO_STARTUP_TIMEOUT", "300"))
+                startup_timeout = float(env.get("INFERZERO_STARTUP_TIMEOUT", "300"))
                 self._wait_for_ready(base_url, proc, timeout_s=startup_timeout)
             except Exception as exc:
                 self._proc = proc

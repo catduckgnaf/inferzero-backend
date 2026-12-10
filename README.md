@@ -45,12 +45,16 @@ Then install `inferzero` from the LocalAI Web UI (**Backends** -> search `inferz
 
 ### Using the Backend in a Model Config
 
-Reference `backend: inferzero` in your LocalAI model YAML:
+Reference `backend: inferzero` in your LocalAI model YAML. You can also pass per-model `inferzero` flags via `options:` (or `context_size`, `batch`, `mmproj`, `draft_model`, `tensor_split`, `env`):
 ```yaml
 name: qwen3.5-4b
 backend: inferzero
 parameters:
   model: Qwen3.5-4B-UD-Q4_K_XL.gguf
+options:
+  - "--mtp"
+  - "--fit speed"
+  - "--slots 2"
 ```
 
 ## Local Development / Testing
