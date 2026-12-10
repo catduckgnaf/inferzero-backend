@@ -124,6 +124,20 @@ INFERZERO_EXTRA_ARGS="--mtp --fit speed --npu off --slots 2"
 * `--slots 2`: Enables batched generation across 2 concurrent requests.
 * *(Multi-GPU)* If you have multiple discrete Arc cards, add `--gpus 2` (tensor split, default) or `--gpus 2 --split layer` (layer split for models larger than one card's VRAM).
 
+### Intel Core Ultra 7 255H + Discrete Intel Arc GPU + Intel AI Boost NPU
+
+You can run LLM inference on the discrete Arc GPU while also putting the built-in Intel AI Boost NPU to work (either assisting with prompt chunks or offloading Whisper speech-to-text encoding).
+
+```bash
+# LLM on discrete Arc GPU + NPU prompt assist (and optional NPU Whisper encoder)
+INFERZERO_CTX="auto"
+INFERZERO_EXTRA_ARGS="--mtp --fit speed --npu on --slots 2"
+```
+
+* `--npu on`: Offloads part of prompt chunks to the Intel AI Boost NPU alongside the discrete GPU on supported models (use `--npu force` to enable it on all models).
+* `--whisper auto --whisper-device npu`: *(Optional)* Add this if you also use speech-to-text — it runs Whisper's encoder on the NPU while keeping the discrete Arc GPU focused on LLM inference.
+* **Docker passthrough:** Pass both `--device /dev/dri` (GPU) and `--device /dev/accel` (NPU) to the LocalAI container, and ensure the Intel Linux NPU driver (`libze_intel_npu`) is available.
+
 ## CLI Flags
 
 ### Backend Wrapper (`backend.py` / `run.sh`)
