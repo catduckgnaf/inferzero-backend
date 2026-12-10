@@ -197,5 +197,6 @@ parameters:
 
 ## Runtime Requirements
 
-- x86-64 Linux host with an Intel GPU (`/dev/dri` passed through in Docker)
-- Intel Level Zero (`libze_loader.so.1`) and OpenCL (`libOpenCL.so.1`) compute runtime installed on the host / LocalAI container
+- x86-64 Linux host with an Intel GPU (`--device /dev/dri` passed through in Docker)
+- **OCI image (`ghcr.io/firstof9/inferzero-backend:main`):** Self-contained — Intel Level Zero (`libze_loader.so.1`, `libze_intel_gpu.so.1`) and OpenCL (`libOpenCL.so.1`, `libigdrcl.so`, IGC) runtime libraries are already bundled in `/lib` and configured automatically by `run.sh`.
+- **Local development (outside the OCI image):** Requires Intel Level Zero (`libze_loader.so.1`) and OpenCL (`libOpenCL.so.1`) compute runtime installed on the host.
