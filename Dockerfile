@@ -37,8 +37,11 @@ RUN set -eu; \
 
 # Build inferzero serverz binary (Level Zero & OpenCL are dlopen'd at runtime)
 WORKDIR /src
-RUN git clone --depth 1 --branch "${INFERZERO_REF}" "${INFERZERO_REPO}" inferzero \
+RUN git init inferzero \
     && cd inferzero \
+    && git remote add origin "${INFERZERO_REPO}" \
+    && git fetch --depth 1 origin "${INFERZERO_REF}" \
+    && git checkout FETCH_HEAD \
     && ./build.sh serverz
 
 # Assemble the LocalAI backend bundle
@@ -64,4 +67,6 @@ RUN chmod +x protogen.sh run.sh \
 
 # LocalAI OCI backend artifact bundle
 FROM scratch
+ARG INFERZERO_REF=main
+LABEL org.inferzero.commit="${INFERZERO_REF}"
 COPY --from=builder /bundle /
