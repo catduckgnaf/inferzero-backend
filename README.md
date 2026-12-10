@@ -103,7 +103,7 @@ parameters:
 
 ### `serverz` Flags (pass via `INFERZERO_EXTRA_ARGS`)
 
-> Note: `-m`, `--host`, `--port`, `--alias`, `-c`/`--ctx`, and `--mmproj` are managed automatically by `backend.py` from LocalAI's `LoadModel` request.
+> Note: `-m`, `--host`, `--port`, `--alias`, `--no-webui`, `-c`/`--ctx`, and `--mmproj` are managed automatically by `backend.py` from LocalAI's `LoadModel` request.
 
 #### Core & Context
 | Flag | Description |

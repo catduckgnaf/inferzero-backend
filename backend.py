@@ -133,6 +133,7 @@ class InferZeroBackend(backend_pb2_grpc.BackendServicer):
             str(port),
             "--alias",
             alias,
+            "--no-webui",
         ]
 
         if request.ContextSize and request.ContextSize > 0:
