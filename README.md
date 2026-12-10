@@ -93,6 +93,37 @@ parameters:
 | `GRPC_WORKERS` | `10` | Thread pool size for the gRPC server |
 | `LOG_LEVEL` | `INFO` | Python logging level |
 
+## Example Configurations (`INFERZERO_EXTRA_ARGS`)
+
+### Intel Core Ultra 7 255H (Arc 140T iGPU + AI Boost NPU)
+
+Arrow Lake-H's integrated Arc 140T GPU shares system RAM and pairs with the built-in Intel AI Boost NPU.
+
+```bash
+# Balanced speed & context, speculative decoding, plus NPU prompt assist
+INFERZERO_CTX="auto"
+INFERZERO_EXTRA_ARGS="--mtp --fit auto --npu on"
+```
+
+* `--mtp`: Enables speculative decoding (MTP / DFlash2) for significantly faster token generation.
+* `--fit auto`: Balances resident decoded weights and context size on shared memory (use `--fit context` if you want the largest possible context window).
+* `--npu on`: Offloads part of prompt processing to the Intel AI Boost NPU alongside the iGPU (helps supported dense models like Qwen3.8 27B and Gemma 4 12B; automatically ignored on unsupported models).
+
+### Intel Core Ultra 7 255H + Discrete Intel Arc GPU (e.g. Arc B580 / Pro B60 / A770)
+
+When a discrete Arc GPU is installed, `inferzero` targets the discrete card's dedicated VRAM (and automatically uses free system RAM to cache SSD-streamed MoE experts).
+
+```bash
+# Prioritize VRAM speed, speculative decoding, 2 concurrent slots, keep NPU off
+INFERZERO_CTX="auto"
+INFERZERO_EXTRA_ARGS="--mtp --fit speed --npu off --slots 2"
+```
+
+* `--fit speed`: Keeps decoded weights resident in VRAM whenever they fit (avoiding PCIe spills). If you are loading a dense model that barely fits or exceeds VRAM, switch to `--fit weights` to spill part of the weights to host RAM over PCIe.
+* `--npu off`: Keeps prompt processing on the faster discrete GPU rather than offloading to the laptop/desktop NPU.
+* `--slots 2`: Enables batched generation across 2 concurrent requests.
+* *(Multi-GPU)* If you have multiple discrete Arc cards, add `--gpus 2` (tensor split, default) or `--gpus 2 --split layer` (layer split for models larger than one card's VRAM).
+
 ## CLI Flags
 
 ### Backend Wrapper (`backend.py` / `run.sh`)
