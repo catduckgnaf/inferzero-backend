@@ -88,9 +88,112 @@ parameters:
 |---|---|---|
 | `INFERZERO_BIN` | `./bin/serverz` | Path to the `serverz` binary |
 | `INFERZERO_CTX` | `auto` | Default `--ctx` value when `ContextSize` is not set |
-| `INFERZERO_EXTRA_ARGS` | *(empty)* | Extra CLI flags passed to `serverz` (e.g. `--mtp --slots 2`) |
+| `INFERZERO_EXTRA_ARGS` | *(empty)* | Extra CLI flags passed to `serverz` (e.g. `--mtp --slots 2 --no-webui`) |
 | `INFERZERO_STARTUP_TIMEOUT` | `300` | Seconds to wait for `serverz` to finish loading a model |
+| `GRPC_WORKERS` | `10` | Thread pool size for the gRPC server |
 | `LOG_LEVEL` | `INFO` | Python logging level |
+
+## CLI Flags
+
+### Backend Wrapper (`backend.py` / `run.sh`)
+
+| Flag | Default | Description |
+|---|---|---|
+| `--addr` | `localhost:50051` | gRPC listen address (`host:port` or `unix:///path`) |
+
+### `serverz` Flags (pass via `INFERZERO_EXTRA_ARGS`)
+
+> Note: `-m`, `--host`, `--port`, `--alias`, `-c`/`--ctx`, and `--mmproj` are managed automatically by `backend.py` from LocalAI's `LoadModel` request.
+
+#### Core & Context
+| Flag | Description |
+|---|---|
+| `-m, --model FILE` | Model GGUF path (or `none` for speech-to-text only); auto-detects adjacent `mmproj-*` and `mtp-*` files |
+| `--host H`, `--port P` | Listen address (default `127.0.0.1:8090`) |
+| `--alias NAME` | Model ID exposed in the API (default: file name) |
+| `-c, --ctx N\|auto` | Context size in tokens (default `40960`; `auto` picks the largest that fits GPU memory) |
+| `--chunk N` | Prompt tokens per step (default `4096`, auto-tuned per model/GPU) |
+| `--slots N` | Concurrent conversation slots (`1..8`, default `1`) with batched token generation |
+| `--list-models` | List discoverable models as JSON with their auto context (`--speech-reserve BYTES` optional) |
+| `--kernels DIR` | Custom kernel directory (default `zero/kernels`) |
+| `--webui DIR` | Custom web UI directory (default `webui`) |
+
+#### Speculative Decoding
+| Flag | Description |
+|---|---|
+| `--mtp` | Enable speculative decoding with the model's MTP block or Gemma assistant drafter |
+| `--mtp-model FILE` | Separate MTP head / drafter GGUF (implies `--mtp`) |
+| `--mtp-drafts N` | Draft tokens per step (Qwen `2..7`, auto-tuned per model/GPU; Gemma 4 is always `3`) |
+| `--copy-draft` | With `--mtp`, draft repeated spans from earlier in the conversation |
+| `--dflash DIR` | Speculative decoding with a DFlash2 block drafter (`7` drafts/step) |
+| `--no-dflash` | Disable DFlash2 drafter (use MTP block only) |
+| `--dspark FILE` | Inkling 2 DSpark drafter GGUF (`3` drafts/step) |
+| `--draft auto\|mtp\|dflash` | Choose drafter mode when both MTP and DFlash2 are available (default `auto`) |
+
+#### Multi-GPU & NPU
+| Flag | Description |
+|---|---|
+| `--gpus N` | Split model across `N` GPUs (default `1`; Qwen3.5/3.6/3.8, 35B-A3B, Flash Next, DeepSeek-V4.1) |
+| `--split tensor\|layer` | Multi-GPU split strategy: `tensor` (default) or `layer` |
+| `--tensor-split a,b,..` | Per-GPU layer proportions when using `--split layer` |
+| `--npu on\|off\|force` | Offload part of prompt chunks to Intel AI Boost NPU (default `off`, or `ARC_NPU=1`) |
+
+#### Vision & Reasoning
+| Flag | Description |
+|---|---|
+| `--mmproj FILE` | Image projector GGUF (auto-detected next to model by default) |
+| `--no-mmproj` | Disable image projector |
+| `--image-min-tokens N` | Minimum tokens per image (Qwen default `256`, Gemma 4 12B default `1120`) |
+| `--image-max-tokens N` | Maximum tokens per image (Qwen default `2048`, Gemma 4 12B default `1120`) |
+| `--think-budget N` | Default reasoning token budget (requests can override) |
+| `--preserve-thinking` | Keep reasoning from earlier turns in chat history (Qwen3.6) |
+
+#### Memory, Precision & MoE Streaming
+| Flag | Description |
+|---|---|
+| `--budget GB` | Keep decoded weights resident when model + decoded copy fit in `GB` (default `9`) |
+| `--fit auto\|speed\|context\|weights` | Memory trade-off priority for `--ctx auto` (default `auto`) |
+| `--expert-cache-gb N` | MoE GPU expert cache size in GiB (default: automatic) |
+| `--expert-cache-pct P` | MoE GPU expert cache as a percentage of all experts |
+| `--driver-reserve-gb N` | GPU memory reserved for the driver in GiB (default `0.5`; `ARC_DRIVER_RESERVE_GB`) |
+| `--expert-ram-gb N` | RAM cache size in GiB for SSD-streamed MoE experts |
+| `--pack FILE.gguf` | Pre-pack a MoE model's non-expert + expert files under `~/.inferzero/zero/models` |
+| `--no-stream` | Keep all MoE experts on GPU (disable SSD streaming) |
+| `--fast` | Qwen3.8 Flash Next fast mode (~1.7x prompt speed, single int8 pass; default is `--precise`) |
+| `--attn-f32` | Use f32 attention (testing) |
+| `--act256` | One activation scale per 256 values in prompt GEMMs instead of 32 |
+
+#### Caching & Model Switching
+| Flag | Description |
+|---|---|
+| `--session-cache-gb N` | Disk space in GiB for saved conversation states (default `0` = off) |
+| `--session-dir DIR` | Directory for saved sessions (default `~/.inferzero/zero/sessions`) |
+| `--prefix-cache-gb N` | Disk space in GiB for saved system prompt prefixes (default `8`, `0` = unlimited) |
+| `--no-prefix-cache` | Disable on-disk system prompt prefix cache |
+| `--no-swap` | Prevent API requests from dynamically swapping the loaded model |
+
+#### Speech-to-Text
+| Flag | Description |
+|---|---|
+| `--whisper auto\|DIR\|off` | Enable Whisper for `/v1/audio/transcriptions` and `/translations` (default `off`) |
+| `--whisper-device gpu\|npu` | Run Whisper encoder on `gpu` (default) or `npu` |
+| `--whisper-max-minutes N` | Maximum audio upload length in minutes (default `180`) |
+| `--asr auto\|FILE\|off` | Enable Qwen3-ASR speech-to-text model |
+| `--asr-slots N` | Parallel Qwen3-ASR decode slots (`1..4`, default `1`) |
+
+#### Logging & Security
+| Flag | Description |
+|---|---|
+| `--log-verbosity N, -lv N` | Log level: `0` errors, `1` warnings, `2` info (default), `3` debug (`ARC_LOG_LEVEL`) |
+| `--log-timestamps on\|off` | Prefix log lines with timestamps (default `on`) |
+| `--log-colors auto\|on\|off` | ANSI color output in logs |
+| `--log-dir D` | Log directory (default `~/.inferzero/logs`; `ARC_LOG_DIR`) |
+| `--log-file F` | Also write logs to file `F` |
+| `--log-disable` | Disable logging completely |
+| `--no-webui` | API-only mode (`/v1/*`, `/health`, `/props`; disables web UI & tools; `INFERZERO_NO_WEBUI=1`) |
+| `--no-web-tools` | Disable `/v1/tools/web_search` and `/v1/tools/web_fetch` |
+| `--no-terminal` | Disable `/v1/tools/run_command` |
+| `--trust-local-proxy` | Trust `X-Forwarded-For` / `Forwarded` headers from `127.0.0.1` / `::1` |
 
 ## Runtime Requirements
 
