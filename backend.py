@@ -278,8 +278,17 @@ class InferZeroBackend(backend_pb2_grpc.BackendServicer):
             context.abort(grpc.StatusCode.FAILED_PRECONDITION, "No model is loaded")
 
         endpoint, payload = self._build_payload(request, stream=False)
+        logger.info(
+            "Predict -> %s (messages=%d, prompt_len=%d, max_tokens=%s)",
+            endpoint,
+            len(request.Messages),
+            len(request.Prompt),
+            payload.get("max_tokens"),
+        )
         try:
             resp = self._client.post(f"{base_url}{endpoint}", json=payload)
+            if resp.status_code >= 400:
+                logger.error("serverz %s returned %d: %s", endpoint, resp.status_code, resp.text)
             resp.raise_for_status()
             data = resp.json()
         except Exception as exc:
@@ -312,8 +321,18 @@ class InferZeroBackend(backend_pb2_grpc.BackendServicer):
             context.abort(grpc.StatusCode.FAILED_PRECONDITION, "No model is loaded")
 
         endpoint, payload = self._build_payload(request, stream=True)
+        logger.info(
+            "PredictStream -> %s (messages=%d, prompt_len=%d, max_tokens=%s)",
+            endpoint,
+            len(request.Messages),
+            len(request.Prompt),
+            payload.get("max_tokens"),
+        )
         try:
             with self._client.stream("POST", f"{base_url}{endpoint}", json=payload) as resp:
+                if resp.status_code >= 400:
+                    body = resp.read().decode("utf-8", errors="replace")
+                    logger.error("serverz %s returned %d: %s", endpoint, resp.status_code, body)
                 resp.raise_for_status()
                 for line in resp.iter_lines():
                     if not line or not line.startswith("data:"):
