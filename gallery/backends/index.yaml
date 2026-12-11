@@ -2,7 +2,7 @@
 - alias: inferzero
   arch: amd64
   artifact: oci://ghcr.io/firstof9/inferzero-backend:main
-  channel: main
+  channel: latest
   description: |
     inferzero gRPC backend for LocalAI with Intel Level Zero / OpenCL GPU acceleration (Core Ultra iGPU & Arc dGPU)
   id: inferzero
@@ -19,4 +19,4 @@
     - level-zero
   urls:
     - https://github.com/firstof9/inferzero-backend
-  version: 0.0.0-main
+  version: 0.0.0-latest
