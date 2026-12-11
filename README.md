@@ -31,13 +31,19 @@ curl -X POST http://localhost:8080/api/backends/install-external \
 local-ai backends install "ghcr.io/firstof9/inferzero-backend:main" inferzero
 ```
 
-### Option 2: Use as a LocalAI Backend Gallery
+### Option 2: Add as a LocalAI Backend Library (New Format)
 
-Add the gallery alongside LocalAI's default gallery:
+In LocalAI's **Libraries** settings (or via `LOCALAI_BACKEND_GALLERIES`), add the library index URL:
+```text
+https://raw.githubusercontent.com/firstof9/inferzero-backend/main/gallery/backends/index.yaml
+```
+
+*(For older LocalAI versions using legacy backend galleries, use `https://raw.githubusercontent.com/firstof9/inferzero-backend/main/backends/inferzero.yaml` instead.)*
+
 ```bash
 export LOCALAI_BACKEND_GALLERIES='[
-  {"name":"localai","url":"github:mudler/LocalAI/backend/index.yaml@master"},
-  {"name":"firstof9","url":"https://raw.githubusercontent.com/firstof9/inferzero-backend/main/backends/inferzero.yaml"}
+  {"name":"localai","url":"github:mudler/LocalAI/gallery/backends/index.yaml@master"},
+  {"name":"firstof9","url":"https://raw.githubusercontent.com/firstof9/inferzero-backend/main/gallery/backends/index.yaml"}
 ]'
 ```
 

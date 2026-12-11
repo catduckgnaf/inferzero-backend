@@ -1,0 +1,22 @@
+# LocalAI Backend Library entry (schemaVersion: 1)
+- alias: inferzero
+  arch: amd64
+  artifact: oci://ghcr.io/firstof9/inferzero-backend:main
+  channel: main
+  description: |
+    inferzero gRPC backend for LocalAI with Intel Level Zero / OpenCL GPU acceleration (Core Ultra iGPU & Arc dGPU)
+  id: inferzero
+  kind: backend
+  license: apache-2.0
+  mutable: true
+  name: inferzero
+  os: linux
+  schemaVersion: 1
+  tags:
+    - llm
+    - text-generation
+    - intel
+    - level-zero
+  urls:
+    - https://github.com/firstof9/inferzero-backend
+  version: 0.0.0-main
