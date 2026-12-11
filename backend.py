@@ -335,6 +335,9 @@ class InferZeroBackend(backend_pb2_grpc.BackendServicer):
             payload.get("max_tokens"),
         )
         try:
+            chunks_yielded = 0
+            content_chars = 0
+            reasoning_chars = 0
             with self._client.stream("POST", f"{base_url}{endpoint}", json=payload) as resp:
                 if resp.status_code >= 400:
                     body = resp.read().decode("utf-8", errors="replace")
@@ -362,6 +365,9 @@ class InferZeroBackend(backend_pb2_grpc.BackendServicer):
 
                     usage = chunk.get("usage") or {}
                     if text or reasoning or usage:
+                        chunks_yielded += 1
+                        content_chars += len(text)
+                        reasoning_chars += len(reasoning)
                         chat_deltas = []
                         if text or reasoning:
                             chat_deltas.append(
@@ -373,6 +379,12 @@ class InferZeroBackend(backend_pb2_grpc.BackendServicer):
                             prompt_tokens=int(usage.get("prompt_tokens") or 0),
                             chat_deltas=chat_deltas,
                         )
+            logger.info(
+                "PredictStream finished (chunks=%d, content_chars=%d, reasoning_chars=%d)",
+                chunks_yielded,
+                content_chars,
+                reasoning_chars,
+            )
         except Exception as exc:
             logger.exception("PredictStream failed")
             context.abort(grpc.StatusCode.INTERNAL, f"inferzero stream failed: {exc}")
