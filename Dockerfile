@@ -55,12 +55,25 @@ RUN chmod +x protogen.sh run.sh \
         "/usr/lib/x86_64-linux-gnu/libOpenCL.so*" \
         "/usr/lib/x86_64-linux-gnu/libze_loader.so*" \
         "/usr/lib/x86_64-linux-gnu/libze_intel_gpu.so*" \
-        "/usr/lib/x86_64-linux-gnu/libigc.so*" \
-        "/usr/lib/x86_64-linux-gnu/libigdfcl.so*" \
+        "/usr/lib/x86_64-linux-gnu/libigc*.so*" \
+        "/usr/lib/x86_64-linux-gnu/libigdfcl*.so*" \
+        "/usr/lib/x86_64-linux-gnu/libiga64.so*" \
         "/usr/lib/x86_64-linux-gnu/libigdgmm.so*" \
+        "/usr/lib/x86_64-linux-gnu/libopencl-clang*.so*" \
+        "/usr/lib/x86_64-linux-gnu/libLLVM*.so*" \
         "/usr/lib/x86_64-linux-gnu/libgomp.so*" \
         "/usr/lib/x86_64-linux-gnu/intel-opencl/libigdrcl.so*"; do \
         cp -avf $pat lib/ 2>/dev/null || true; \
+    done \
+    && for f in lib/*.so*; do \
+        [ -f "$f" ] || continue; \
+        ldd "$f" 2>/dev/null | awk '/=> \// {print $3}' | while read -r dep; do \
+            base="$(basename "$dep")"; \
+            case "$base" in \
+                libc.so*|libm.so*|libdl.so*|libpthread.so*|librt.so*|ld-linux*|libstdc++.so*|libgcc_s.so*) continue ;; \
+            esac; \
+            [ -e "lib/$base" ] || cp -avfL "$dep" "lib/$base" 2>/dev/null || true; \
+        done; \
     done \
     && python3 -m venv .venv \
     && .venv/bin/pip install --no-cache-dir -r requirements.txt \
