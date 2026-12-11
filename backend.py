@@ -366,6 +366,12 @@ class InferZeroBackend(backend_pb2_grpc.BackendServicer):
                     usage = chunk.get("usage") or {}
                     if text or reasoning or usage:
                         chunks_yielded += 1
+                        if chunks_yielded == 1:
+                            logger.info(
+                                "PredictStream first chunk (content=%r, reasoning=%r)",
+                                text[:40],
+                                reasoning[:40],
+                            )
                         content_chars += len(text)
                         reasoning_chars += len(reasoning)
                         chat_deltas = []
