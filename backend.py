@@ -190,6 +190,12 @@ class InferZeroBackend(backend_pb2_grpc.BackendServicer):
         if getattr(request, "DraftModel", "") and "--mtp-model" not in cmd:
             cmd.extend(["--mtp-model", request.DraftModel])
 
+        # Point serverz at bundled OpenCL kernels if present
+        if "--kernels" not in cmd:
+            bundled_kernels = Path(__file__).resolve().parent / "zero" / "kernels"
+            if bundled_kernels.is_dir():
+                cmd.extend(["--kernels", str(bundled_kernels)])
+
         logger.info("Starting serverz: %s", " ".join(cmd))
 
         with self._lock:

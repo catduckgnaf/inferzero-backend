@@ -48,8 +48,9 @@ RUN git init inferzero \
 WORKDIR /bundle
 COPY backend.proto backend.py requirements.txt protogen.sh run.sh ./
 RUN chmod +x protogen.sh run.sh \
-    && mkdir -p bin lib \
+    && mkdir -p bin lib zero \
     && cp /src/inferzero/bin/serverz bin/serverz \
+    && cp -a /src/inferzero/zero/kernels zero/kernels \
     && for pat in \
         "/usr/lib/x86_64-linux-gnu/libOpenCL.so*" \
         "/usr/lib/x86_64-linux-gnu/libze_loader.so*" \
