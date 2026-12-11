@@ -296,19 +296,25 @@ class InferZeroBackend(backend_pb2_grpc.BackendServicer):
             context.abort(grpc.StatusCode.INTERNAL, f"inferzero request failed: {exc}")
 
         text = ""
+        reasoning = ""
         choices = data.get("choices") or []
         if choices:
             first = choices[0]
             if "message" in first and first["message"]:
                 text = first["message"].get("content") or ""
+                reasoning = first["message"].get("reasoning_content") or ""
             else:
                 text = first.get("text") or ""
 
         usage = data.get("usage") or {}
+        chat_deltas = []
+        if text or reasoning:
+            chat_deltas.append(backend_pb2.ChatDelta(content=text, reasoning_content=reasoning))
         return backend_pb2.Reply(
             message=text.encode("utf-8"),
             tokens=int(usage.get("completion_tokens") or 0),
             prompt_tokens=int(usage.get("prompt_tokens") or 0),
+            chat_deltas=chat_deltas,
         )
 
     def PredictStream(
@@ -347,17 +353,25 @@ class InferZeroBackend(backend_pb2_grpc.BackendServicer):
 
                     choices = chunk.get("choices") or []
                     text = ""
+                    reasoning = ""
                     if choices:
                         first = choices[0]
                         delta = first.get("delta") or {}
                         text = delta.get("content") or first.get("text") or ""
+                        reasoning = delta.get("reasoning_content") or ""
 
                     usage = chunk.get("usage") or {}
-                    if text or usage:
+                    if text or reasoning or usage:
+                        chat_deltas = []
+                        if text or reasoning:
+                            chat_deltas.append(
+                                backend_pb2.ChatDelta(content=text, reasoning_content=reasoning)
+                            )
                         yield backend_pb2.Reply(
                             message=text.encode("utf-8"),
                             tokens=int(usage.get("completion_tokens") or 0),
                             prompt_tokens=int(usage.get("prompt_tokens") or 0),
+                            chat_deltas=chat_deltas,
                         )
         except Exception as exc:
             logger.exception("PredictStream failed")
