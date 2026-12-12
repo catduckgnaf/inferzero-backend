@@ -239,7 +239,7 @@ class InferZeroService final : public backend::Backend::Service {
       return grpc::Status(grpc::StatusCode::FAILED_PRECONDITION, "No model is loaded");
     }
     std::vector<int> ids(req->tokens().begin(), req->tokens().end());
-    resp->set_text(vocab_->decode(ids));
+    resp->set_content(vocab_->decode(ids));
     return grpc::Status::OK;
   }
 
