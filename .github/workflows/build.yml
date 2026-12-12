@@ -1,14 +1,12 @@
-name: Build and Push LocalAI Backend
+name: Build and Push LocalAI Backend (cpp-native)
 
 on:
   push:
-    branches: [main]
+    branches: [cpp-native]
     paths-ignore:
       - "**/*.md"
       - "**/*.yml"
       - "**/*.yaml"
-  schedule:
-    - cron: "0 */6 * * *"
   workflow_dispatch:
 
 permissions:
@@ -32,7 +30,7 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Check upstream inferzero commit
+      - name: Fetch upstream inferzero commit
         id: check
         run: |
           set -euo pipefail
@@ -43,20 +41,7 @@ jobs:
           echo "upstream_sha=${UPSTREAM_SHA}" >> "$GITHUB_OUTPUT"
           echo "Upstream inferzero main SHA: ${UPSTREAM_SHA}"
 
-          IMAGE="ghcr.io/${{ github.repository_owner }}/inferzero-backend:main"
-          CURRENT_SHA=$(docker buildx imagetools inspect "$IMAGE" \
-            --format '{{index .Image.Config.Labels "org.inferzero.commit"}}' 2>/dev/null || true)
-          echo "Current image inferzero SHA: ${CURRENT_SHA:-<none>}"
-
-          if [ "${{ github.event_name }}" != "schedule" ] || [ "$UPSTREAM_SHA" != "$CURRENT_SHA" ]; then
-            echo "should_build=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "No upstream changes since last build; skipping."
-            echo "should_build=false" >> "$GITHUB_OUTPUT"
-          fi
-
       - name: Build and push OCI backend bundle
-        if: steps.check.outputs.should_build == 'true'
         uses: docker/build-push-action@v6
         with:
           context: .
@@ -66,8 +51,7 @@ jobs:
           labels: |
             org.inferzero.commit=${{ steps.check.outputs.upstream_sha }}
           tags: |
-            ghcr.io/${{ github.repository_owner }}/inferzero-backend:main
-            ghcr.io/${{ github.repository_owner }}/inferzero-backend:latest
-            ghcr.io/${{ github.repository_owner }}/inferzero-backend:sha-${{ github.sha }}
+            ghcr.io/${{ github.repository_owner }}/inferzero-backend:cpp-native
+            ghcr.io/${{ github.repository_owner }}/inferzero-backend:cpp-native-${{ github.sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max

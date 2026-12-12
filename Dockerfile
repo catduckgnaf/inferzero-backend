@@ -12,9 +12,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     curl \
     git \
     g++ \
-    python3 \
-    python3-venv \
-    python3-pip \
+    pkg-config \
+    libgrpc++-dev \
+    libprotobuf-dev \
+    protobuf-compiler \
+    protobuf-compiler-grpc \
     && rm -rf /var/lib/apt/lists/*
 
 # Install Intel Level Zero + OpenCL GPU runtime from the kobuk-team PPA
@@ -35,21 +37,36 @@ RUN set -eu; \
       libgomp1 \
     && rm -rf /var/lib/apt/lists/*
 
-# Build inferzero serverz binary (Level Zero & OpenCL are dlopen'd at runtime)
+# Fetch inferzero headers and OpenCL kernels
 WORKDIR /src
 RUN git init inferzero \
     && cd inferzero \
     && git remote add origin "${INFERZERO_REPO}" \
     && git fetch --depth 1 origin "${INFERZERO_REF}" \
-    && git checkout FETCH_HEAD \
-    && ./build.sh serverz
+    && git checkout FETCH_HEAD
 
-# Assemble the LocalAI backend bundle
+# Generate C++ gRPC stubs and compile native inferzero-grpc binary
+WORKDIR /build
+COPY backend.proto grpc_server.cpp ./
+RUN protoc -I. --cpp_out=. --grpc_out=. \
+      --plugin=protoc-gen-grpc="$(which grpc_cpp_plugin)" \
+      backend.proto \
+    && g++ -std=c++20 -O2 -c backend.pb.cc -o backend.pb.o $(pkg-config --cflags grpc++ protobuf) \
+    && g++ -std=c++20 -O2 -c backend.grpc.pb.cc -o backend.grpc.pb.o $(pkg-config --cflags grpc++ protobuf) \
+    && g++ -std=c++20 -O2 -mavx2 -mfma -mf16c -fopenmp -rdynamic \
+      -include /src/inferzero/src/cpu_check.h \
+      -include /src/inferzero/src/log.h \
+      -I/src/inferzero -I/src/inferzero/third_party -I. \
+      grpc_server.cpp backend.pb.o backend.grpc.pb.o \
+      -o inferzero-grpc \
+      $(pkg-config --cflags --libs grpc++ protobuf) -ldl -pthread
+
+# Assemble the LocalAI OCI backend bundle
 WORKDIR /bundle
-COPY backend.proto backend.py requirements.txt protogen.sh run.sh ./
-RUN chmod +x protogen.sh run.sh \
+COPY run.sh ./
+RUN chmod +x run.sh \
     && mkdir -p bin lib zero \
-    && cp /src/inferzero/bin/serverz bin/serverz \
+    && cp /build/inferzero-grpc bin/inferzero-grpc \
     && cp -a /src/inferzero/zero/kernels zero/kernels \
     && for pat in \
         "/usr/lib/x86_64-linux-gnu/libOpenCL.so*" \
@@ -65,19 +82,18 @@ RUN chmod +x protogen.sh run.sh \
         "/usr/lib/x86_64-linux-gnu/intel-opencl/libigdrcl.so*"; do \
         cp -avf $pat lib/ 2>/dev/null || true; \
     done \
-    && for f in lib/*.so*; do \
-        [ -f "$f" ] || continue; \
-        ldd "$f" 2>/dev/null | awk '/=> \// {print $3}' | while read -r dep; do \
-            base="$(basename "$dep")"; \
-            case "$base" in \
-                libc.so*|libm.so*|libdl.so*|libpthread.so*|librt.so*|ld-linux*|libstdc++.so*|libgcc_s.so*) continue ;; \
-            esac; \
-            [ -e "lib/$base" ] || cp -avfL "$dep" "lib/$base" 2>/dev/null || true; \
+    && for pass in 1 2; do \
+        for f in bin/inferzero-grpc lib/*.so*; do \
+            [ -f "$f" ] || continue; \
+            ldd "$f" 2>/dev/null | awk '/=> \// {print $3}' | while read -r dep; do \
+                base="$(basename "$dep")"; \
+                case "$base" in \
+                    libc.so*|libm.so*|libdl.so*|libpthread.so*|librt.so*|ld-linux*|libstdc++.so*|libgcc_s.so*) continue ;; \
+                esac; \
+                [ -e "lib/$base" ] || cp -avfL "$dep" "lib/$base" 2>/dev/null || true; \
+            done; \
         done; \
-    done \
-    && python3 -m venv .venv \
-    && .venv/bin/pip install --no-cache-dir -r requirements.txt \
-    && .venv/bin/python3 -m grpc_tools.protoc -I. --python_out=. --grpc_python_out=. backend.proto
+    done
 
 # LocalAI OCI backend artifact bundle
 FROM scratch

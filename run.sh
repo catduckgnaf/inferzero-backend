@@ -14,12 +14,4 @@ if [ -d "$CURDIR/lib" ]; then
   fi
 fi
 
-if [ -x "$CURDIR/bin/serverz" ]; then
-  export INFERZERO_BIN="$CURDIR/bin/serverz"
-fi
-
-if [ -x "$CURDIR/.venv/bin/python3" ]; then
-  exec "$CURDIR/.venv/bin/python3" "$CURDIR/backend.py" "$@"
-else
-  exec python3 "$CURDIR/backend.py" "$@"
-fi
+exec "$CURDIR/bin/inferzero-grpc" "$@"
